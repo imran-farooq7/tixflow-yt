@@ -1,0 +1,48 @@
+================================================================================
+createHoldReservation() — 10-Minute Lock Kaise Banta Hai?
+================================================================================
+
+Jab buyer "Hold Tickets & Checkout" click karta hai to yeh function 4 steps chalata hai:
+
+1. Dynamic Hold Duration:
+   getPlatformConfig() se database me set kiye gaye minutes (default 10 mins = 600 seconds) fetch karta hai.
+
+2. Secure Random Token & Expiry:
+   hold_<32-hex-chars> generate karta hai aur expiresAt = now + 600s set karta hai.
+
+3. Server-Side Pricing:
+   calculatePricing() se subtotal, service fee, aur Stripe processing fee dobara server par calculate karta hai.
+
+4. Atomic Expiring Locks Save Karna:
+   - redis.set(holdKey(token), JSON.stringify(holdData), "EX", 600)
+     → Main reservation payload 10 min ke liye save.
+
+   Har selected tier ke liye loop me:
+   - redis.set(tierHoldKey(tierId, token), "2", "EX", 600)
+     → Individual expiring hold count.
+   - redis.sadd(tierHoldSetKey(tierId), token)
+     → Token ko us tier ke Set index me register karta hai.
+
+
+================================================================================
+getActiveTierHolds(tierId) — Leak-Free Counting & Auto-Cleanup
+================================================================================
+
+Jab koi doosra buyer tickets select karne aata hai, to /api/checkout/reserve yeh function call karke check karta hai ke abhi kitne tickets locked hain:
+
+1. smembers(tierHoldSetKey(tierId)):
+   Us tier ke Set se saare tracked tokens nikalta hai (e.g., ["hold_a", "hold_b", "hold_c"]).
+
+2. mget(...keys):
+   Ek hi network call me teeno ke tier_hold:<tierId>:<token> values check karta hai.
+
+   Suppose:
+   - hold_a → "2" (Abhi active hai)
+   - hold_b → null (10 min poore ho chuke, Redis ne auto-expire kar diya!)
+   - hold_c → "1" (Abhi active hai)
+
+3. Count + Auto-Pruning:
+   - Jin keys ki value mili ("2", "1"), unhe activeTotal (3) me add karta hai.
+   - Jin ki value null aayi (hold_b), unhe expiredTokens list me daal deta hai.
+   - srem(tierHoldSetKey(tierId), ...expiredTokens):
+     Expired tokens ko Set se clean kar deta hai taake Redis memory me kabhi dead tokens jama na hon (zero memory leak!).

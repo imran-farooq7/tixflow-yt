@@ -1,0 +1,268 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  BUYER
+  ORGANIZER
+  SCANNER_STAFF
+  SUPER_ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum TicketStatus {
+  AVAILABLE
+  RESERVED
+  ACTIVE
+  TRANSFERRED
+  LISTED_FOR_RESALE
+  RESOLD
+  SCANNED
+  REFUNDED
+  VOID
+}
+
+enum OrderStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+  REFUNDED
+  EXPIRED
+}
+
+model User {
+  id                     String          @id @default(uuid())
+  email                  String          @unique
+  name                   String
+  phone                  String?
+  avatarUrl              String?
+  role                   Role            @default(BUYER)
+  stripeCustomerId       String?
+  stripeConnectId        String?
+  isStripePayoutsEnabled Boolean         @default(false)
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  // Relations
+  organizedEvents        Event[]         @relation("OrganizerEvents")
+  orders                 Order[]
+  ticketsOwned           Ticket[]        @relation("OwnerTickets")
+  resaleListings         ResaleListing[]
+  scansPerformed         TicketScan[]
+
+  @@index([role])
+}
+
+model Event {
+  id                 String         @id @default(uuid())
+  organizerId        String
+  title              String
+  slug               String         @unique
+  description        String         @db.Text
+  category           String
+  tags               String[]
+  bannerUrl          String
+  galleryUrls        String[]
+  venueName          String
+  venueAddress       String
+  city               String
+  state              String?
+  country            String         @default("USA")
+  latitude           Float?
+  longitude          Float?
+  isOnline           Boolean        @default(false)
+  onlineStreamUrl    String?
+  startDateTime      DateTime
+  endDateTime        DateTime
+  status             EventStatus    @default(PUBLISHED)
+  platformFeePercent Float          @default(5.0)
+  platformFeeFixed   Float          @default(0.99)
+  payoutReleased     Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  // Relations
+  organizer          User           @relation("OrganizerEvents", fields: [organizerId], references: [id])
+  ticketTiers        TicketTier[]
+  orders             Order[]
+  tickets            Ticket[]
+  scanners           ScannerStaff[]
+
+  @@index([organizerId])
+  @@index([status, startDateTime])
+  @@index([category, city])
+}
+
+model TicketTier {
+  id                String         @id @default(uuid())
+  eventId           String
+  name              String
+  description       String?
+  price             Decimal        @db.Decimal(10, 2)
+  totalCapacity     Int
+  availableCapacity Int
+  minPerOrder       Int            @default(1)
+  maxPerOrder       Int            @default(6)
+  salesStartDate    DateTime
+  salesEndDate      DateTime
+  isPublic          Boolean        @default(true)
+  accessCode        String?
+  sortOrder         Int            @default(0)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  // Relations
+  event             Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  tickets           Ticket[]
+  orderItems        OrderItem[]
+
+  @@index([eventId])
+  @@index([isPublic, salesStartDate, salesEndDate])
+}
+
+model Order {
+  id                    String         @id @default(uuid())
+  orderNumber           String         @unique
+  buyerId               String
+  eventId               String
+  status                OrderStatus    @default(PENDING)
+  currency              String         @default("USD")
+  subtotal              Decimal        @db.Decimal(10, 2)
+  serviceFee            Decimal        @db.Decimal(10, 2)
+  processingFee         Decimal        @db.Decimal(10, 2)
+  totalAmount           Decimal        @db.Decimal(10, 2)
+  stripePaymentIntentId String?        @unique
+  stripeTransferId      String?
+  expiresAt             DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  // Relations
+  buyer                 User           @relation(fields: [buyerId], references: [id])
+  event                 Event          @relation(fields: [eventId], references: [id])
+  orderItems            OrderItem[]
+  tickets               Ticket[]
+
+  @@index([buyerId])
+  @@index([eventId])
+  @@index([status, createdAt])
+}
+
+model OrderItem {
+  id           String     @id @default(uuid())
+  orderId      String
+  ticketTierId String
+  quantity     Int
+  unitPrice    Decimal    @db.Decimal(10, 2)
+  totalPrice   Decimal    @db.Decimal(10, 2)
+
+  // Relations
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketTier   TicketTier @relation(fields: [ticketTierId], references: [id])
+
+  @@index([orderId])
+  @@index([ticketTierId])
+}
+
+model Ticket {
+  id                String         @id @default(uuid())
+  ticketNumber      String         @unique
+  orderId           String
+  eventId           String
+  ticketTierId      String
+  ownerId           String
+  status            TicketStatus   @default(ACTIVE)
+  qrSecret          String
+  seatInfo          String?
+  attendeeName      String?
+  attendeeEmail     String?
+  transferredFromId String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  // Relations
+  order             Order          @relation(fields: [orderId], references: [id])
+  event             Event          @relation(fields: [eventId], references: [id])
+  ticketTier        TicketTier     @relation(fields: [ticketTierId], references: [id])
+  owner             User           @relation("OwnerTickets", fields: [ownerId], references: [id])
+  resaleListing     ResaleListing?
+  scans             TicketScan[]
+
+  @@index([ownerId])
+  @@index([eventId, status])
+  @@index([ticketTierId])
+  @@index([orderId])
+}
+
+model ResaleListing {
+  id              String    @id @default(uuid())
+  ticketId        String    @unique
+  sellerId        String
+  originalPrice   Decimal   @db.Decimal(10, 2)
+  resalePrice     Decimal   @db.Decimal(10, 2)
+  maxAllowedPrice Decimal   @db.Decimal(10, 2)
+  isSold          Boolean   @default(false)
+  soldAt          DateTime?
+  buyerId         String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  ticket          Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  seller          User      @relation(fields: [sellerId], references: [id])
+
+  @@index([sellerId])
+  @@index([isSold, resalePrice])
+}
+
+model TicketScan {
+  id             String   @id @default(uuid())
+  ticketId       String
+  scannerStaffId String
+  gateName       String   @default("Main Entrance")
+  scannedAt      DateTime @default(now())
+  isSuccess      Boolean  @default(true)
+  failureReason  String?
+
+  // Relations
+  ticket         Ticket   @relation(fields: [ticketId], references: [id])
+  scannerStaff   User     @relation(fields: [scannerStaffId], references: [id])
+
+  @@index([ticketId])
+  @@index([scannerStaffId])
+  @@index([scannedAt])
+}
+
+model ScannerStaff {
+  id            String   @id @default(uuid())
+  eventId       String
+  staffName     String
+  accessPinCode String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  // Relations
+  event         Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, accessPinCode])
+}
+
+model PlatformConfig {
+  id                   String   @id @default("global")
+  defaultCommissionPct Decimal  @default(5.00) @db.Decimal(5, 2)
+  fixedFeePerTicket    Decimal  @default(1.50) @db.Decimal(10, 2)
+  resalePriceCapPct    Int      @default(110)
+  holdLockMinutes      Int      @default(10)
+  updatedAt            DateTime @updatedAt
+}
